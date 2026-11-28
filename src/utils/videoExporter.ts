@@ -71,10 +71,12 @@ async function getFFmpeg(onLog?: (msg: string) => void): Promise<FFmpeg> {
     if (onLog) {
       ffmpeg.on('log', ({ message }) => onLog(message));
     }
-    const origin = window.location.origin;
+    const basePrefix = import.meta.env.BASE_URL || './';
+    const coreURL = new URL(`${basePrefix}ffmpeg/ffmpeg-core.js`, document.baseURI).href;
+    const wasmURL = new URL(`${basePrefix}ffmpeg/ffmpeg-core.wasm`, document.baseURI).href;
     await ffmpeg.load({
-      coreURL: `${origin}/ffmpeg/ffmpeg-core.js`,
-      wasmURL: `${origin}/ffmpeg/ffmpeg-core.wasm`,
+      coreURL,
+      wasmURL,
     });
     ffmpegInstance = ffmpeg;
     return ffmpeg;
