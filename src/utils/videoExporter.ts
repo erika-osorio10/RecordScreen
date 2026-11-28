@@ -107,6 +107,111 @@ export function formatDuration(ms: number): string {
   return [hrs, mins, secs].map((v) => String(v).padStart(2, '0')).join(':');
 }
 
+export function getNativeExportFormat(mimeType: string): ExportFormat {
+  if (mimeType.toLowerCase().includes('mp4')) return 'mp4';
+  return 'webm';
+}
+
+export interface ConversionEstimate {
+  isInstant: boolean;
+  isRemuxOnly: boolean;
+  minSeconds: number;
+  maxSeconds: number;
+  label: string;
+}
+
+export function formatEstimatedDuration(minSec: number, maxSec: number): string {
+  const fmt = (sec: number) => {
+    if (sec < 60) return `${sec} s`;
+    const mins = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return rem > 0 ? `${mins} min ${rem} s` : `${mins} min`;
+  };
+  if (minSec === maxSec) return `~${fmt(minSec)}`;
+  return `~${fmt(minSec)} – ${fmt(maxSec)}`;
+}
+
+export function estimateConversionTime(
+  clip: RecordingClip,
+  targetFormat: ExportFormat,
+  quality: ExportQuality
+): ConversionEstimate {
+  const nativeFormat = getNativeExportFormat(clip.mimeType);
+  if (targetFormat === nativeFormat) {
+    return {
+      isInstant: true,
+      isRemuxOnly: false,
+      minSeconds: 0,
+      maxSeconds: 0,
+      label: 'Instantáneo (sin conversión)',
+    };
+  }
+
+  const durationSec = Math.max(1, Math.round(clip.durationMs / 1000));
+  const pixelScale = Math.max(0.45, (clip.width * clip.height) / (1920 * 1080));
+  const qualityMultiplier =
+    quality === 'high' ? 1.25 : quality === 'balanced' ? 1.0 : 0.8;
+
+  if (targetFormat === 'mkv') {
+    const minSeconds = Math.max(3, Math.round(3 + durationSec * 0.08));
+    const maxSeconds = Math.max(6, Math.round(5 + durationSec * 0.18));
+    return {
+      isInstant: false,
+      isRemuxOnly: true,
+      minSeconds,
+      maxSeconds,
+      label: formatEstimatedDuration(minSeconds, maxSeconds),
+    };
+  }
+
+  let speedFactorMin = 1.6;
+  let speedFactorMax = 3.2;
+
+  if (targetFormat === 'mp4' || targetFormat === 'mov') {
+    speedFactorMin = 1.8;
+    speedFactorMax = 3.8;
+  } else if (targetFormat === 'webm') {
+    speedFactorMin = 2.2;
+    speedFactorMax = 4.4;
+  } else if (targetFormat === 'avi') {
+    speedFactorMin = 1.0;
+    speedFactorMax = 2.0;
+  } else if (targetFormat === 'gif') {
+    speedFactorMin = 1.3;
+    speedFactorMax = 2.6;
+  }
+
+  const baseOverhead = 3; // FFmpeg WASM init + muxing
+  const minSeconds = Math.max(
+    4,
+    Math.round(baseOverhead + durationSec * speedFactorMin * pixelScale * qualityMultiplier)
+  );
+  const maxSeconds = Math.max(
+    minSeconds + 3,
+    Math.round(baseOverhead + 2 + durationSec * speedFactorMax * pixelScale * qualityMultiplier)
+  );
+
+  return {
+    isInstant: false,
+    isRemuxOnly: false,
+    minSeconds,
+    maxSeconds,
+    label: formatEstimatedDuration(minSeconds, maxSeconds),
+  };
+}
+
+export function cancelFFmpegConversion(): void {
+  if (ffmpegInstance) {
+    try {
+      ffmpegInstance.terminate();
+    } catch {
+      // ignore terminate error
+    }
+    ffmpegInstance = null;
+    ffmpegLoadPromise = null;
+  }
+}
+
 export function pickBestRecordingMimeType(preferMp4 = false): string {
   const mp4Candidates = [
     'video/mp4;codecs=avc1.42E01E,mp4a.40.2',

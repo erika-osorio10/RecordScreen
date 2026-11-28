@@ -1,11 +1,14 @@
-import React, { useEffect, useState } from 'react';
-import { Download, Loader2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, Download, Info, Loader2, X, Zap } from 'lucide-react';
 import type { ExportFormat, ExportQuality, RecordingClip } from '../types/studio';
 import {
   EXPORT_FORMATS,
+  cancelFFmpegConversion,
+  estimateConversionTime,
   exportClipToFormat,
   formatBytes,
   formatDuration,
+  getNativeExportFormat,
   triggerDownload,
 } from '../utils/videoExporter';
 
@@ -20,16 +23,23 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
   onRenameClip,
 }) => {
-  const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('mp4');
+  const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('webm');
   const [quality, setQuality] = useState<ExportQuality>('balanced');
   const [nameInput, setNameInput] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusText, setStatusText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const cancelledRef = useRef(false);
+
+  const nativeFormat: ExportFormat = clip
+    ? getNativeExportFormat(clip.mimeType)
+    : 'webm';
 
   useEffect(() => {
     if (clip) {
+      cancelledRef.current = false;
+      setSelectedFormat(getNativeExportFormat(clip.mimeType));
       setNameInput(clip.name);
       setIsExporting(false);
       setProgress(0);
@@ -38,17 +48,31 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }
   }, [clip]);
 
+  const estimate = useMemo(() => {
+    if (!clip) return null;
+    return estimateConversionTime(clip, selectedFormat, quality);
+  }, [clip, selectedFormat, quality]);
+
   if (!clip) return null;
 
   const activeFormatInfo =
     EXPORT_FORMATS.find((f) => f.id === selectedFormat) ?? EXPORT_FORMATS[0];
+  const nativeFormatInfo =
+    EXPORT_FORMATS.find((f) => f.id === nativeFormat) ?? EXPORT_FORMATS[1];
+
+  const isNativeSelected = selectedFormat === nativeFormat;
 
   const handleExport = async () => {
     if (isExporting) return;
+    cancelledRef.current = false;
     setIsExporting(true);
-    setProgress(2);
+    setProgress(isNativeSelected ? 100 : 2);
     setErrorMsg(null);
-    setStatusText('Iniciando exportación...');
+    setStatusText(
+      isNativeSelected
+        ? `Preparando descarga directa en ${nativeFormatInfo.label}...`
+        : 'Iniciando conversión en el navegador...'
+    );
 
     const clipToExport: RecordingClip = {
       ...clip,
@@ -65,21 +89,38 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         selectedFormat,
         quality,
         (pct, txt) => {
-          setProgress(pct);
-          setStatusText(txt);
+          if (!cancelledRef.current) {
+            setProgress(pct);
+            setStatusText(txt);
+          }
         }
       );
-      triggerDownload(blob, filename);
+      if (!cancelledRef.current) {
+        triggerDownload(blob, filename);
+      }
     } catch (err) {
+      if (cancelledRef.current) {
+        return;
+      }
       console.error('Export error:', err);
       setErrorMsg(
         err instanceof Error
-          ? `No se pudo convertir el archivo (${err.message}). Puedes usar la descarga directa original.`
+          ? `No se pudo convertir el archivo (${err.message}). Puedes descargarlo al instante en su formato original (${nativeFormatInfo.label}).`
           : 'No se pudo completar la conversión.'
       );
     } finally {
-      setIsExporting(false);
+      if (!cancelledRef.current) {
+        setIsExporting(false);
+      }
     }
+  };
+
+  const handleCancelConversion = () => {
+    cancelledRef.current = true;
+    cancelFFmpegConversion();
+    setIsExporting(false);
+    setProgress(0);
+    setStatusText('');
   };
 
   return (
@@ -99,7 +140,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <h2 className="font-display text-base font-semibold text-white truncate">
               Previsualizar y exportar video
             </h2>
-            <div className="text-xs text-slate-400 font-mono-tabular mt-0.5 flex items-center gap-2">
+            <div className="text-xs text-slate-400 font-mono-tabular mt-0.5 flex items-center gap-2 flex-wrap">
               <span>{formatDuration(clip.durationMs)}</span>
               <span aria-hidden="true">·</span>
               <span>
@@ -107,6 +148,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span>{formatBytes(clip.sizeBytes)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-slate-300">
+                Grabado en {nativeFormatInfo.label}
+              </span>
             </div>
           </div>
           <button
@@ -154,38 +199,92 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           <div className="lg:col-span-5 flex flex-col justify-between gap-4">
             <div className="space-y-4">
               <div className="space-y-2">
-                <span className="block text-xs font-medium text-slate-300">
-                  Formato de exportación
-                </span>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-slate-300">
+                    Formato de exportación
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Por defecto: {nativeFormatInfo.label} (original)
+                  </span>
+                </div>
+
                 <div className="grid grid-cols-3 gap-2">
                   {EXPORT_FORMATS.map((fmt) => {
                     const active = selectedFormat === fmt.id;
+                    const isFmtNative = fmt.id === nativeFormat;
                     return (
                       <button
                         key={fmt.id}
                         type="button"
                         disabled={isExporting}
-                        onClick={() => setSelectedFormat(fmt.id)}
-                        className={`py-2.5 px-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                        onClick={() => {
+                          setSelectedFormat(fmt.id);
+                          setProgress(0);
+                          setStatusText('');
+                          setErrorMsg(null);
+                        }}
+                        className={`py-2 px-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 flex flex-col items-center gap-0.5 ${
                           active
                             ? 'bg-rose-600/20 border-rose-500 text-white'
                             : 'bg-[#0B0D11] border-white/[0.08] text-slate-300 hover:border-white/20'
                         }`}
                       >
-                        .{fmt.label}
+                        <span>.{fmt.label}</span>
+                        <span className="text-[10px] font-normal text-slate-400">
+                          {isFmtNative ? 'Original' : 'Convertir'}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
+
                 <p className="text-xs text-slate-400 leading-relaxed">
                   {activeFormatInfo.summary}
                 </p>
               </div>
 
-              {selectedFormat !== 'mkv' && (
+              {/* Instant vs Conversion Time Warning */}
+              {isNativeSelected ? (
+                <div className="p-3 rounded-lg bg-emerald-950/35 border border-emerald-500/30 flex items-start gap-2.5 text-xs text-emerald-100">
+                  <Zap className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 leading-relaxed">
+                    <div className="font-medium text-emerald-200">
+                      Descarga instantánea (sin conversión)
+                    </div>
+                    <p className="text-emerald-200/80">
+                      Este es el formato exacto con el que se grabó el video. Se descargará al instante sin recodificación.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 rounded-lg bg-amber-950/35 border border-amber-500/35 flex items-start gap-2.5 text-xs text-amber-100">
+                  <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 leading-relaxed">
+                    <div className="font-medium text-amber-200">
+                      Requiere conversión · Tiempo estimado: {estimate?.label}
+                    </div>
+                    <p className="text-amber-200/80">
+                      {estimate?.isRemuxOnly
+                        ? `El video se reempaquetará de ${nativeFormatInfo.label} a ${activeFormatInfo.label} en tu navegador sin recodificar la imagen.`
+                        : `Convertir de ${nativeFormatInfo.label} a ${activeFormatInfo.label} se procesa localmente en tu navegador y puede tardar ${estimate?.label} según tu equipo y la duración del video.`}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => setSelectedFormat(nativeFormat)}
+                      className="text-amber-200 hover:text-white underline font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      Volver al formato original ({nativeFormatInfo.label}) para descargar al instante
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Quality selector only shown when re-encoding */}
+              {!isNativeSelected && selectedFormat !== 'mkv' && (
                 <div className="space-y-2">
                   <span className="block text-xs font-medium text-slate-300">
-                    Calidad y compresión
+                    Calidad de conversión
                   </span>
                   <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#0B0D11] border border-white/[0.08]">
                     {(
@@ -214,11 +313,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               )}
 
               {/* Conversion progress */}
-              {(isExporting || progress > 0) && (
+              {(isExporting || (progress > 0 && !isNativeSelected)) && (
                 <div className="p-3 rounded-lg bg-[#0B0D11] border border-white/10 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300 truncate">{statusText}</span>
-                    <span className="font-mono-tabular text-slate-200">{progress}%</span>
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="text-slate-300 truncate flex items-center gap-1.5">
+                      <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      {statusText}
+                    </span>
+                    <span className="font-mono-tabular text-slate-200 shrink-0">
+                      {progress}%
+                    </span>
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
                     <div
@@ -238,24 +342,36 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
             {/* Action buttons */}
             <div className="space-y-2 pt-2 border-t border-white/[0.08]">
-              <button
-                type="button"
-                disabled={isExporting}
-                onClick={handleExport}
-                className="w-full py-2.5 px-4 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:bg-rose-800 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                {isExporting ? (
-                  <>
+              {isExporting ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled
+                    className="flex-1 py-2.5 px-4 rounded-lg bg-rose-800 text-white text-sm font-medium inline-flex items-center justify-center gap-2"
+                  >
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Exportando {activeFormatInfo.label}…
-                  </>
-                ) : (
-                  <>
-                    <Download className="w-4 h-4" />
-                    Exportar como {activeFormatInfo.label}
-                  </>
-                )}
-              </button>
+                    Convirtiendo a {activeFormatInfo.label}…
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCancelConversion}
+                    className="py-2.5 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleExport}
+                  className="w-full py-2.5 px-4 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  {isNativeSelected
+                    ? `Descargar ${activeFormatInfo.label} (Instantáneo)`
+                    : `Convertir y exportar a ${activeFormatInfo.label}`}
+                </button>
+              )}
             </div>
           </div>
         </div>
