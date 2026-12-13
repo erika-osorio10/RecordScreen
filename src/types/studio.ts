@@ -93,6 +93,8 @@ export interface SubtitleStyle {
   y: number;
   /** Normalized max text width 0.35..0.95 */
   maxWidthRatio: number;
+  /** Maximum visible rows per subtitle block (0 = unlimited) */
+  maxLines: number;
   align: SubtitleAlign;
   fontFamily: string;
   /** Font size in px at 1080p reference height */

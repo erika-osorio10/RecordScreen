@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -12,12 +12,14 @@ import type {
   SubtitleAlign,
   SubtitleAnimation,
   SubtitleBackgroundMode,
+  SubtitleCue,
   SubtitlePositionPreset,
   SubtitleStyle,
 } from '../types/studio';
 import {
   SUBTITLE_FONT_OPTIONS,
   SUBTITLE_GRADIENT_PRESETS,
+  drawSubtitlesOnCanvas,
 } from '../utils/subtitleRenderer';
 
 interface SubtitleSettingsFormProps {
@@ -25,6 +27,73 @@ interface SubtitleSettingsFormProps {
   onChange: React.Dispatch<React.SetStateAction<SubtitleStyle>>;
   compact?: boolean;
 }
+
+const SubtitleLivePreview: React.FC<{ style: SubtitleStyle }> = ({ style }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    let rafId = 0;
+    const cycleStart = Date.now();
+
+    const draw = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const w = 960;
+      const h = 540;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      // Subtle studio stage backdrop so transparency & contrast are clearly visible
+      ctx.fillStyle = '#0D1017';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
+      ctx.lineWidth = 1;
+      for (let gx = 48; gx < w; gx += 48) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, h);
+        ctx.stroke();
+      }
+      for (let gy = 48; gy < h; gy += 48) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(w, gy);
+        ctx.stroke();
+      }
+
+      const cycleMs = (Date.now() - cycleStart) % 2800;
+      const previewCue: SubtitleCue = {
+        id: 'inspector-sample',
+        startMs: 0,
+        endMs: 2800,
+        text: 'Así se verán tus subtítulos con efectos en vivo',
+      };
+      drawSubtitlesOnCanvas(ctx, w, h, cycleMs, [previewCue], style, previewCue);
+      rafId = requestAnimationFrame(draw);
+    };
+
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [style]);
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-medium text-slate-300">Vista previa en vivo</span>
+        <span className="text-[11px] text-slate-500">
+          {style.maxLines === 0 ? 'Libre' : `Máx. ${style.maxLines} ${style.maxLines === 1 ? 'fila' : 'filas'}`}
+        </span>
+      </div>
+      <div className="rounded-lg overflow-hidden border border-white/[0.08] bg-[#0D1017] aspect-video">
+        <canvas ref={canvasRef} className="w-full h-full block" />
+      </div>
+    </div>
+  );
+};
 
 const SOLID_SWATCHES = [
   '#FFFFFF',
@@ -77,6 +146,8 @@ export const SubtitleSettingsForm: React.FC<SubtitleSettingsFormProps> = ({
 
   return (
     <div className="space-y-5">
+      {!compact && <SubtitleLivePreview style={style} />}
+
       {/* Posición y alineación */}
       <section className="space-y-3">
         <h4 className="font-display text-xs font-semibold text-white">
@@ -203,6 +274,42 @@ export const SubtitleSettingsForm: React.FC<SubtitleSettingsFormProps> = ({
               }
               className="w-full studio-slider"
             />
+          </div>
+        </div>
+
+        {/* Máximo de filas */}
+        <div className="space-y-1.5 pt-1">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-400">Máximo de filas visibles</span>
+            <span className="font-mono-tabular text-slate-200">
+              {style.maxLines === 0
+                ? 'Sin límite'
+                : `${style.maxLines} ${style.maxLines === 1 ? 'fila' : 'filas'}`}
+            </span>
+          </div>
+          <div className="grid grid-cols-5 gap-1 p-1 rounded-lg bg-[#0B0D11] border border-white/[0.06]">
+            {[
+              { value: 1, label: '1' },
+              { value: 2, label: '2' },
+              { value: 3, label: '3' },
+              { value: 4, label: '4' },
+              { value: 0, label: 'Libre' },
+            ].map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() =>
+                  onChange((p) => ({ ...p, maxLines: opt.value }))
+                }
+                className={`py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  style.maxLines === opt.value
+                    ? 'bg-[#1D2330] text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
       </section>
@@ -676,14 +783,28 @@ export const SubtitleSettingsForm: React.FC<SubtitleSettingsFormProps> = ({
         </h4>
 
         <div className="space-y-2">
-          <span className="block text-xs text-slate-400">Estilo de resaltado</span>
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400">Fondo y resaltado</span>
+            <span className="text-[11px] text-slate-500">
+              {style.backgroundMode === 'none' ? '100% transparente' : 'Personalizado'}
+            </span>
+          </div>
           <div className="grid grid-cols-2 gap-1.5">
             {BG_MODE_OPTIONS.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() =>
-                  onChange((p) => ({ ...p, backgroundMode: opt.id }))
+                  onChange((p) => ({
+                    ...p,
+                    backgroundMode: opt.id,
+                    backgroundOpacity:
+                      opt.id === 'none'
+                        ? 0
+                        : p.backgroundOpacity <= 0.01
+                          ? 0.75
+                          : p.backgroundOpacity,
+                  }))
                 }
                 className={`py-1.5 px-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   style.backgroundMode === opt.id
@@ -697,45 +818,95 @@ export const SubtitleSettingsForm: React.FC<SubtitleSettingsFormProps> = ({
           </div>
 
           {style.backgroundMode !== 'none' && (
-            <div className="flex items-center gap-3 pt-1">
-              <input
-                type="color"
-                value={
-                  style.backgroundMode === 'karaoke-word'
-                    ? style.highlightColor
-                    : style.backgroundColor
-                }
-                onChange={(e) =>
-                  onChange((p) =>
-                    p.backgroundMode === 'karaoke-word'
-                      ? { ...p, highlightColor: e.target.value }
-                      : { ...p, backgroundColor: e.target.value }
-                  )
-                }
-                aria-label="Color de fondo o resaltado"
-                className="w-6 h-6 rounded bg-transparent border-0 cursor-pointer shrink-0"
-              />
-              <div className="flex-1 space-y-0.5">
-                <div className="flex justify-between text-[11px] text-slate-400">
-                  <span>Opacidad fondo</span>
-                  <span className="font-mono-tabular">
-                    {Math.round(style.backgroundOpacity * 100)}%
-                  </span>
-                </div>
+            <div className="space-y-2.5 pt-1">
+              <div className="flex items-center gap-3">
                 <input
-                  type="range"
-                  min={15}
-                  max={100}
-                  value={Math.round(style.backgroundOpacity * 100)}
-                  onChange={(e) =>
-                    onChange((p) => ({
-                      ...p,
-                      backgroundOpacity: Number(e.target.value) / 100,
-                    }))
+                  type="color"
+                  value={
+                    style.backgroundMode === 'karaoke-word'
+                      ? style.highlightColor
+                      : style.backgroundColor
                   }
-                  className="w-full studio-slider"
+                  onChange={(e) =>
+                    onChange((p) =>
+                      p.backgroundMode === 'karaoke-word'
+                        ? { ...p, highlightColor: e.target.value }
+                        : { ...p, backgroundColor: e.target.value }
+                    )
+                  }
+                  aria-label="Color de fondo o resaltado"
+                  className="w-6 h-6 rounded bg-transparent border-0 cursor-pointer shrink-0"
                 />
+                <div className="flex-1 space-y-0.5">
+                  <div className="flex justify-between text-[11px] text-slate-400">
+                    <span>Opacidad fondo</span>
+                    <span className="font-mono-tabular">
+                      {Math.round(style.backgroundOpacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(style.backgroundOpacity * 100)}
+                    onChange={(e) =>
+                      onChange((p) => ({
+                        ...p,
+                        backgroundOpacity: Number(e.target.value) / 100,
+                      }))
+                    }
+                    className="w-full studio-slider"
+                  />
+                </div>
               </div>
+
+              {(style.backgroundMode === 'box' ||
+                style.backgroundMode === 'pill') && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex justify-between text-[11px] text-slate-400">
+                      <span>Relleno</span>
+                      <span className="font-mono-tabular">
+                        {style.backgroundPadding} px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={4}
+                      max={32}
+                      value={style.backgroundPadding}
+                      onChange={(e) =>
+                        onChange((p) => ({
+                          ...p,
+                          backgroundPadding: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full studio-slider"
+                    />
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="flex justify-between text-[11px] text-slate-400">
+                      <span>Redondez</span>
+                      <span className="font-mono-tabular">
+                        {style.backgroundRadius} px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={32}
+                      value={style.backgroundRadius}
+                      onChange={(e) =>
+                        onChange((p) => ({
+                          ...p,
+                          backgroundRadius: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full studio-slider"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

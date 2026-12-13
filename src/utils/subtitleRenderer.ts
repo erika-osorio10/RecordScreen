@@ -45,6 +45,7 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   x: 0.5,
   y: 0.87,
   maxWidthRatio: 0.82,
+  maxLines: 2,
   align: 'center',
   fontFamily: 'Outfit',
   fontSize: 44,
@@ -69,9 +70,9 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   effect3D: 'none',
   effect3DDepth: 5,
   effect3DColor: '#E11D48',
-  backgroundMode: 'pill',
+  backgroundMode: 'none',
   backgroundColor: '#090B0F',
-  backgroundOpacity: 0.72,
+  backgroundOpacity: 0,
   backgroundPadding: 14,
   backgroundRadius: 12,
   highlightColor: '#F59E0B',
@@ -231,7 +232,7 @@ export function drawSubtitlesOnCanvas(
     return;
   }
 
-  const lines: { tokens: WordToken[]; width: number }[] = [];
+  const allLines: { tokens: WordToken[]; width: number }[] = [];
   let currentLineTokens: WordToken[] = [];
   let currentLineWidth = 0;
 
@@ -239,7 +240,7 @@ export function drawSubtitlesOnCanvas(
     const wWidth = measureTextWithTracking(ctx, word, letterSpacing);
     const addedWidth = currentLineTokens.length === 0 ? wWidth : spaceWidth + wWidth;
     if (currentLineTokens.length > 0 && currentLineWidth + addedWidth > maxBoxWidth) {
-      lines.push({ tokens: currentLineTokens, width: currentLineWidth });
+      allLines.push({ tokens: currentLineTokens, width: currentLineWidth });
       currentLineTokens = [{ text: word, index: idx, width: wWidth }];
       currentLineWidth = wWidth;
     } else {
@@ -248,7 +249,24 @@ export function drawSubtitlesOnCanvas(
     }
   });
   if (currentLineTokens.length > 0) {
-    lines.push({ tokens: currentLineTokens, width: currentLineWidth });
+    allLines.push({ tokens: currentLineTokens, width: currentLineWidth });
+  }
+
+  // Enforce maxLines cleanly: roll latest lines during live dictation, paginate during playback
+  let lines = allLines;
+  const maxLines = style.maxLines ?? 2;
+  if (maxLines > 0 && allLines.length > maxLines) {
+    if (cue.id === 'live-preview') {
+      lines = allLines.slice(-maxLines);
+    } else {
+      const totalPages = Math.ceil(allLines.length / maxLines);
+      const pageIndex = Math.min(
+        totalPages - 1,
+        Math.floor(cueProgress * totalPages)
+      );
+      const startLine = pageIndex * maxLines;
+      lines = allLines.slice(startLine, startLine + maxLines);
+    }
   }
 
   const lineHeightPx = fontSize * style.lineHeight;
@@ -326,7 +344,10 @@ export function drawSubtitlesOnCanvas(
   const blockTopY = -totalTextHeight / 2;
 
   // 1. Background Box or Pill (behind all lines)
-  if (style.backgroundMode === 'box' || style.backgroundMode === 'pill') {
+  if (
+    (style.backgroundMode === 'box' || style.backgroundMode === 'pill') &&
+    style.backgroundOpacity > 0.01
+  ) {
     const bgX = blockLeftX - paddingX;
     const bgY = blockTopY - paddingY;
     const bgW = maxLineWidth + paddingX * 2;
