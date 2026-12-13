@@ -8,6 +8,7 @@ import {
   Play,
   Plus,
   Sliders,
+  Sparkles,
   Subtitles,
   Trash2,
   X,
@@ -18,6 +19,7 @@ import type {
   ExportQuality,
   RecordingClip,
   SubtitleCue,
+  SubtitleEmbedMode,
   SubtitleStyle,
 } from '../types/studio';
 import {
@@ -67,7 +69,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('webm');
   const [quality, setQuality] = useState<ExportQuality>('balanced');
   const [nameInput, setNameInput] = useState('');
-  const [embedSubtitles, setEmbedSubtitles] = useState<boolean>(false);
+  const [embedMode, setEmbedMode] = useState<SubtitleEmbedMode>('none');
 
   const [editCues, setEditCues] = useState<SubtitleCue[]>([]);
   const [editStyle, setEditStyle] = useState<SubtitleStyle | null>(null);
@@ -90,7 +92,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       setNameInput(clip.name);
       setEditCues(clip.subtitles);
       setEditStyle(clip.subtitleStyle);
-      setEmbedSubtitles(clip.subtitles.length > 0);
+      setEmbedMode('none');
       setIsExporting(false);
       setProgress(0);
       setStatusText('');
@@ -104,10 +106,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     onUpdateClipSubtitles(clip.id, editCues, editStyle);
   }, [clip?.id, editCues, editStyle]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const effectiveEmbedMode: SubtitleEmbedMode =
+    editCues.length === 0 ? 'none' : embedMode;
+
   // Synchronize live subtitle Canvas overlay over the video player
   useEffect(() => {
     if (!clip || !editStyle) return;
     let rafId = 0;
+
+    const shouldRenderPreview =
+      editCues.length > 0 &&
+      (effectiveEmbedMode !== 'none' ||
+        modalTab === 'cues' ||
+        modalTab === 'style');
 
     const renderSubtitlePreview = () => {
       const video = videoRef.current;
@@ -122,7 +133,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.clearRect(0, 0, w, h);
-          if (embedSubtitles && editCues.length > 0) {
+          if (shouldRenderPreview) {
             const currentMs = (video.currentTime || 0) * 1000;
             drawSubtitlesOnCanvas(ctx, w, h, currentMs, editCues, editStyle);
           }
@@ -133,9 +144,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
     rafId = requestAnimationFrame(renderSubtitlePreview);
     return () => cancelAnimationFrame(rafId);
-  }, [clip, editCues, editStyle, embedSubtitles]);
-
-  const willBurnSubtitles = embedSubtitles && editCues.length > 0;
+  }, [clip, editCues, editStyle, effectiveEmbedMode, modalTab]);
 
   const estimate = useMemo(() => {
     if (!clip) return null;
@@ -143,9 +152,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       clip,
       selectedFormat,
       quality,
-      willBurnSubtitles
+      effectiveEmbedMode
     );
-  }, [clip, selectedFormat, quality, willBurnSubtitles]);
+  }, [clip, selectedFormat, quality, effectiveEmbedMode]);
 
   if (!clip || !editStyle) return null;
 
@@ -155,7 +164,32 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     EXPORT_FORMATS.find((f) => f.id === nativeFormat) ?? EXPORT_FORMATS[1];
 
   const isNativeSelected = selectedFormat === nativeFormat;
-  const isInstantDownload = isNativeSelected && !willBurnSubtitles;
+  const isInstantDownload =
+    isNativeSelected && effectiveEmbedMode === 'none';
+
+  const handleSelectEmbedMode = (mode: SubtitleEmbedMode) => {
+    if (isExporting) return;
+    setEmbedMode(mode);
+    setProgress(0);
+    setStatusText('');
+    setErrorMsg(null);
+    if (mode === 'soft-mkv') {
+      setSelectedFormat('mkv');
+    } else if (mode === 'none' && selectedFormat === 'mkv') {
+      setSelectedFormat(nativeFormat);
+    }
+  };
+
+  const handleSelectFormat = (fmtId: ExportFormat) => {
+    if (isExporting) return;
+    setSelectedFormat(fmtId);
+    setProgress(0);
+    setStatusText('');
+    setErrorMsg(null);
+    if (effectiveEmbedMode === 'soft-mkv' && fmtId !== 'mkv') {
+      setEmbedMode('none');
+    }
+  };
 
   const handleExport = async () => {
     if (isExporting) return;
@@ -168,9 +202,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setStatusText(
       isInstantDownload
         ? `Preparando descarga directa en ${nativeFormatInfo.label}...`
-        : willBurnSubtitles
-          ? 'Preparando renderizado de subtítulos...'
-          : 'Iniciando conversión en el navegador...'
+        : effectiveEmbedMode === 'soft-mkv'
+          ? 'Empaquetando pista .SRT en contenedor .MKV...'
+          : effectiveEmbedMode === 'burn-effects'
+            ? 'Preparando renderizado de subtítulos con efectos...'
+            : 'Iniciando conversión en el navegador...'
     );
 
     const clipToExport: RecordingClip = {
@@ -196,7 +232,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           }
         },
         {
-          embed: willBurnSubtitles,
+          embedMode: effectiveEmbedMode,
           cues: editCues,
           style: editStyle,
           signal: controller.signal,
@@ -264,7 +300,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setEditCues((prev) =>
       [...prev, newCue].sort((a, b) => a.startMs - b.startMs)
     );
-    setEmbedSubtitles(true);
+    if (embedMode === 'none') {
+      setEmbedMode('burn-effects');
+    }
   };
 
   const handleUpdateCue = (id: string, patch: Partial<SubtitleCue>) => {
@@ -310,7 +348,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-slate-300">
-                {editCues.length} {editCues.length === 1 ? 'subtítulo' : 'subtítulos'}
+                {editCues.length}{' '}
+                {editCues.length === 1 ? 'subtítulo' : 'subtítulos'}
               </span>
             </div>
           </div>
@@ -374,32 +413,87 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               )}
             </div>
 
-            {/* Embed Subtitles Toggle Bar */}
-            <div className="p-3 rounded-lg bg-[#0B0D11] border border-white/[0.08] flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-white">
-                  Incrustar subtítulos en el video al exportar
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  {editCues.length === 0
-                    ? 'No hay subtítulos capturados aún. Puedes agregarlos en la pestaña Texto.'
-                    : embedSubtitles
-                      ? 'Se renderizarán con tus efectos y animaciones sobre cada cuadro al exportar.'
-                      : 'Desactivado: el video se exportará limpio sin subtítulos incrustados.'}
-                </p>
+            {/* Subtitle Export Mode Selector */}
+            <div className="p-3 rounded-lg bg-[#0B0D11] border border-white/[0.08] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-white">
+                  Modo de subtítulos al exportar
+                </span>
+                {editCues.length === 0 && (
+                  <span className="text-[11px] text-slate-500">
+                    Sin subtítulos capturados
+                  </span>
+                )}
               </div>
-              <button
-                type="button"
-                disabled={isExporting || editCues.length === 0}
-                onClick={() => setEmbedSubtitles((v) => !v)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 ${
-                  willBurnSubtitles
-                    ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/35'
-                    : 'bg-white/[0.07] text-slate-300 border border-white/10 hover:bg-white/[0.12]'
-                }`}
-              >
-                {willBurnSubtitles ? 'Sí, incrustar' : 'No incrustar'}
-              </button>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => handleSelectEmbedMode('none')}
+                  className={`p-2 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-45 ${
+                    effectiveEmbedMode === 'none'
+                      ? 'bg-emerald-600/15 border-emerald-500/45 text-emerald-200'
+                      : 'bg-[#131720] border-white/[0.07] text-slate-300 hover:border-white/20'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap">
+                    <Zap className="w-3.5 h-3.5 shrink-0" />
+                    Sin incrustar
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 leading-tight">
+                    0 s · Original directo
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isExporting || editCues.length === 0}
+                  onClick={() => handleSelectEmbedMode('soft-mkv')}
+                  className={`p-2 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-45 ${
+                    effectiveEmbedMode === 'soft-mkv'
+                      ? 'bg-sky-600/15 border-sky-500/45 text-sky-200'
+                      : 'bg-[#131720] border-white/[0.07] text-slate-300 hover:border-white/20'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap">
+                    <Subtitles className="w-3.5 h-3.5 shrink-0" />
+                    Pista .MKV
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 leading-tight">
+                    ~2-4 s · Sin recodificar
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isExporting || editCues.length === 0}
+                  onClick={() => handleSelectEmbedMode('burn-effects')}
+                  className={`p-2 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-45 ${
+                    effectiveEmbedMode === 'burn-effects'
+                      ? 'bg-rose-600/20 border-rose-500/50 text-rose-200'
+                      : 'bg-[#131720] border-white/[0.07] text-slate-300 hover:border-white/20'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    Con efectos
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 leading-tight">
+                    ~1× duración · 3D/color
+                  </div>
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                {editCues.length === 0
+                  ? 'No hay subtítulos en este clip. Puedes dictarlos al grabar o añadirlos en la pestaña Texto.'
+                  : effectiveEmbedMode === 'none'
+                    ? 'Descarga inmediata sin reprocesar el video. Puedes bajar los subtítulos aparte como .SRT.'
+                    : effectiveEmbedMode === 'soft-mkv'
+                      ? 'Añade los subtítulos como pista activable en .MKV sin recodificar la imagen (no incluye 3D/degradados/animación).'
+                      : 'Dibuja tus subtítulos, degradados, efectos 3D y animaciones cuadro a cuadro sobre el video (~1× su duración).'}
+              </p>
             </div>
           </div>
 
@@ -473,12 +567,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                             key={fmt.id}
                             type="button"
                             disabled={isExporting}
-                            onClick={() => {
-                              setSelectedFormat(fmt.id);
-                              setProgress(0);
-                              setStatusText('');
-                              setErrorMsg(null);
-                            }}
+                            onClick={() => handleSelectFormat(fmt.id)}
                             className={`py-2 px-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 flex flex-col items-center gap-0.5 ${
                               active
                                 ? 'bg-rose-600/20 border-rose-500 text-white'
@@ -505,10 +594,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       <Zap className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                       <div className="space-y-0.5 leading-relaxed">
                         <div className="font-medium text-emerald-200">
-                          Descarga instantánea (sin conversión)
+                          Descarga instantánea (0 s)
                         </div>
                         <p className="text-emerald-200/80">
-                          Formato original de grabación sin recodificación.
+                          Formato original de grabación sin recodificación ni quemado de subtítulos.
                         </p>
                       </div>
                     </div>
@@ -520,22 +609,27 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                           Tiempo estimado: {estimate?.label}
                         </div>
                         <p className="text-amber-200/80">
-                          {willBurnSubtitles && isNativeSelected
-                            ? `Se reproducirá el video internamente para incrustar los ${editCues.length} subtítulos con tus efectos en ${activeFormatInfo.label}.`
-                            : willBurnSubtitles
-                              ? `Incrustar subtítulos y convertir a ${activeFormatInfo.label} se procesa localmente en tu navegador.`
-                              : estimate?.isRemuxOnly
-                                ? `Se reempaquetará a ${activeFormatInfo.label} sin recodificar la imagen.`
-                                : `Convertir de ${nativeFormatInfo.label} a ${activeFormatInfo.label} se procesa localmente en tu navegador.`}
+                          {effectiveEmbedMode === 'soft-mkv'
+                            ? `Empaquetado rápido: añade los ${editCues.length} subtítulos como pista .SRT en .MKV sin recodificar el video.`
+                            : effectiveEmbedMode === 'burn-effects' && isNativeSelected
+                              ? `Quemar efectos cuadro a cuadro requiere reproducir el video en tiempo real (1×) para dibujar los ${editCues.length} subtítulos.`
+                              : effectiveEmbedMode === 'burn-effects'
+                                ? `Se quemarán los efectos cuadro a cuadro (1×) y luego se convertirá a ${activeFormatInfo.label}.`
+                                : estimate?.isRemuxOnly
+                                  ? `Se reempaquetará a ${activeFormatInfo.label} sin recodificar la imagen.`
+                                  : `Convertir de ${nativeFormatInfo.label} a ${activeFormatInfo.label} se procesa localmente en tu navegador.`}
                         </p>
-                        {!isNativeSelected && (
+                        {(!isNativeSelected || effectiveEmbedMode !== 'none') && (
                           <button
                             type="button"
                             disabled={isExporting}
-                            onClick={() => setSelectedFormat(nativeFormat)}
+                            onClick={() => {
+                              setSelectedFormat(nativeFormat);
+                              setEmbedMode('none');
+                            }}
                             className="text-amber-200 hover:text-white underline font-medium cursor-pointer disabled:opacity-50"
                           >
-                            Usar formato original ({nativeFormatInfo.label})
+                            Volver a descarga instantánea ({nativeFormatInfo.label} sin incrustar)
                           </button>
                         )}
                       </div>
@@ -743,9 +837,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     className="flex-1 py-2.5 px-4 rounded-lg bg-rose-800 text-white text-sm font-medium inline-flex items-center justify-center gap-2"
                   >
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    {willBurnSubtitles
-                      ? `Procesando ${activeFormatInfo.label}…`
-                      : `Convirtiendo a ${activeFormatInfo.label}…`}
+                    {effectiveEmbedMode === 'soft-mkv'
+                      ? 'Empaquetando .MKV…'
+                      : effectiveEmbedMode === 'burn-effects'
+                        ? `Incrustando en ${activeFormatInfo.label}…`
+                        : `Convirtiendo a ${activeFormatInfo.label}…`}
                   </button>
                   <button
                     type="button"
@@ -764,9 +860,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <Download className="w-4 h-4" />
                   {isInstantDownload
                     ? `Descargar ${activeFormatInfo.label} (Instantáneo)`
-                    : willBurnSubtitles
-                      ? `Exportar ${activeFormatInfo.label} con subtítulos`
-                      : `Convertir y exportar a ${activeFormatInfo.label}`}
+                    : effectiveEmbedMode === 'soft-mkv'
+                      ? 'Exportar .MKV con pista de subtítulos (~3 s)'
+                      : effectiveEmbedMode === 'burn-effects'
+                        ? `Exportar ${activeFormatInfo.label} con efectos`
+                        : `Convertir y exportar a ${activeFormatInfo.label}`}
                 </button>
               )}
             </div>

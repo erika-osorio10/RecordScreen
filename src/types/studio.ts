@@ -58,6 +58,7 @@ export interface CropArea {
 export type SubtitlePositionPreset = 'bottom' | 'middle' | 'top' | 'custom';
 export type SubtitleAlign = 'left' | 'center' | 'right';
 export type SubtitleFillMode = 'solid' | 'gradient';
+export type SubtitleEmbedMode = 'none' | 'soft-mkv' | 'burn-effects';
 export type Subtitle3DEffect =
   | 'none'
   | 'extrude'

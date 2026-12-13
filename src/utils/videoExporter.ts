@@ -5,9 +5,13 @@ import type {
   ExportQuality,
   RecordingClip,
   SubtitleCue,
+  SubtitleEmbedMode,
   SubtitleStyle,
 } from '../types/studio';
-import { drawSubtitlesOnCanvas } from './subtitleRenderer';
+import {
+  drawSubtitlesOnCanvas,
+  exportSubtitlesAsSrt,
+} from './subtitleRenderer';
 
 let ffmpegInstance: FFmpeg | null = null;
 let ffmpegLoadPromise: Promise<FFmpeg> | null = null;
@@ -142,12 +146,12 @@ export function estimateConversionTime(
   clip: RecordingClip,
   targetFormat: ExportFormat,
   quality: ExportQuality,
-  willBurnSubtitles = false
+  embedMode: SubtitleEmbedMode = 'none'
 ): ConversionEstimate {
   const nativeFormat = getNativeExportFormat(clip.mimeType);
   const durationSec = Math.max(1, Math.round(clip.durationMs / 1000));
 
-  if (targetFormat === nativeFormat && !willBurnSubtitles) {
+  if (targetFormat === nativeFormat && embedMode === 'none') {
     return {
       isInstant: true,
       isRemuxOnly: false,
@@ -157,6 +161,19 @@ export function estimateConversionTime(
     };
   }
 
+  if (embedMode === 'soft-mkv' && targetFormat === 'mkv') {
+    const minSeconds = Math.max(2, Math.round(2 + durationSec * 0.05));
+    const maxSeconds = Math.max(4, Math.round(4 + durationSec * 0.12));
+    return {
+      isInstant: false,
+      isRemuxOnly: true,
+      minSeconds,
+      maxSeconds,
+      label: formatEstimatedDuration(minSeconds, maxSeconds),
+    };
+  }
+
+  const willBurnSubtitles = embedMode === 'burn-effects';
   const burnMin = willBurnSubtitles ? durationSec + 1 : 0;
   const burnMax = willBurnSubtitles ? durationSec + 4 : 0;
 
@@ -473,7 +490,7 @@ export async function exportClipToFormat(
   quality: ExportQuality,
   onProgress: (progressPercent: number, statusText: string) => void,
   subtitleBurnOptions?: {
-    embed: boolean;
+    embedMode: SubtitleEmbedMode;
     cues: SubtitleCue[];
     style: SubtitleStyle;
     signal?: AbortSignal;
@@ -484,9 +501,11 @@ export async function exportClipToFormat(
   const filename = `${safeBaseName}.${formatMeta.extension}`;
 
   let workingClip: RecordingClip = clip;
-  const shouldBurn =
-    Boolean(subtitleBurnOptions?.embed) &&
-    (subtitleBurnOptions?.cues.length ?? 0) > 0;
+  const cuesCount = subtitleBurnOptions?.cues.length ?? 0;
+  const embedMode: SubtitleEmbedMode =
+    cuesCount > 0 ? subtitleBurnOptions?.embedMode ?? 'none' : 'none';
+  const shouldBurn = embedMode === 'burn-effects';
+  const shouldMuxSoftMkv = embedMode === 'soft-mkv' && targetFormat === 'mkv';
 
   if (shouldBurn && subtitleBurnOptions) {
     const preferMp4 = targetFormat === 'mp4' || targetFormat === 'mov';
@@ -540,13 +559,16 @@ export async function exportClipToFormat(
     const clamped = Math.max(0, Math.min(100, Math.round(progress * 100)));
     onProgress(
       mapFfmpegPct(Math.max(12, Math.min(96, clamped))),
-      `Codificando a ${formatMeta.label}...`
+      shouldMuxSoftMkv
+        ? 'Empaquetando pista de subtítulos (.MKV)...'
+        : `Codificando a ${formatMeta.label}...`
     );
   };
 
   ffmpeg.on('progress', progressHandler);
 
   const inputName = `input_${workingClip.id}.${inputExt}`;
+  const srtName = `subs_${workingClip.id}.srt`;
   const outputName = `output_${workingClip.id}.${formatMeta.extension}`;
 
   const crfH264 = quality === 'high' ? '20' : quality === 'balanced' ? '25' : '30';
@@ -560,6 +582,12 @@ export async function exportClipToFormat(
     await ffmpeg.writeFile(inputName, fileData);
 
     const args: string[] = ['-i', inputName];
+
+    if (shouldMuxSoftMkv && subtitleBurnOptions) {
+      const srtContent = exportSubtitlesAsSrt(subtitleBurnOptions.cues);
+      await ffmpeg.writeFile(srtName, new TextEncoder().encode(srtContent));
+      args.push('-i', srtName);
+    }
 
     switch (targetFormat) {
       case 'mp4': {
@@ -588,27 +616,34 @@ export async function exportClipToFormat(
       }
 
       case 'mov': {
-        args.push(
-          '-c:v',
-          'libx264',
-          '-preset',
-          'ultrafast',
-          '-crf',
-          crfH264,
-          '-pix_fmt',
-          'yuv420p'
-        );
-        if (clip.hasAudio) {
-          args.push('-c:a', 'aac', '-b:a', '128k');
+        if (inputExt === 'mp4') {
+          args.push('-c', 'copy');
         } else {
-          args.push('-an');
+          args.push(
+            '-c:v',
+            'libx264',
+            '-preset',
+            'ultrafast',
+            '-crf',
+            crfH264,
+            '-pix_fmt',
+            'yuv420p'
+          );
+          if (clip.hasAudio) {
+            args.push('-c:a', 'aac', '-b:a', '128k');
+          } else {
+            args.push('-an');
+          }
         }
         break;
       }
 
       case 'mkv': {
-        // Matroska supports VP8/VP9/H264/Opus/AAC directly — fast stream copy!
-        args.push('-c', 'copy');
+        if (shouldMuxSoftMkv) {
+          args.push('-c:v', 'copy', '-c:a', 'copy', '-c:s', 'srt');
+        } else {
+          args.push('-c', 'copy');
+        }
         break;
       }
 
@@ -681,6 +716,13 @@ export async function exportClipToFormat(
       await ffmpeg.deleteFile(inputName);
     } catch {
       // ignore cleanup error
+    }
+    if (shouldMuxSoftMkv) {
+      try {
+        await ffmpeg.deleteFile(srtName);
+      } catch {
+        // ignore cleanup error
+      }
     }
     try {
       await ffmpeg.deleteFile(outputName);
