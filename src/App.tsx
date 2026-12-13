@@ -7,6 +7,7 @@ import {
   Pause,
   Play,
   Square,
+  Subtitles,
   Timer,
   Video,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import { InspectorPanel, type InspectorTab } from './components/InspectorPanel';
 import { StageCanvas } from './components/StageCanvas';
 import { useAudioMixer } from './hooks/useAudioMixer';
 import { useMediaDevices } from './hooks/useMediaDevices';
+import { useSpeechSubtitles } from './hooks/useSpeechSubtitles';
 import type {
   CameraOverlayConfig,
   CaptureMode,
@@ -22,7 +24,10 @@ import type {
   RecordingClip,
   RecordingStatus,
   ResolutionPreset,
+  SubtitleCue,
+  SubtitleStyle,
 } from './types/studio';
+import { DEFAULT_SUBTITLE_STYLE } from './utils/subtitleRenderer';
 import {
   formatDuration,
   pickBestRecordingMimeType,
@@ -93,6 +98,43 @@ export default function App() {
 
   const [clips, setClips] = useState<RecordingClip[]>([]);
   const [exportModalClip, setExportModalClip] = useState<RecordingClip | null>(null);
+
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>(
+    DEFAULT_SUBTITLE_STYLE
+  );
+  const [isTestingDictation, setIsTestingDictation] = useState<boolean>(false);
+
+  const subtitleStyleRef = useRef<SubtitleStyle>(subtitleStyle);
+  subtitleStyleRef.current = subtitleStyle;
+
+  const getRecordingTimeMs = useCallback(() => {
+    const seg =
+      activeStartTimestampRef.current > 0
+        ? Date.now() - activeStartTimestampRef.current
+        : 0;
+    return accumulatedMsRef.current + seg;
+  }, []);
+
+  const {
+    isSupported: speechSupported,
+    isListening: isSpeechListening,
+    cues: liveCues,
+    interimText: liveInterimText,
+    interimStartMs: liveInterimStartMs,
+    speechError,
+    flushPendingInterim,
+    resetCues,
+  } = useSpeechSubtitles({
+    enabled: subtitleStyle.enabled,
+    language: subtitleStyle.language,
+    maxWordsPerCue: subtitleStyle.maxWordsPerCue,
+    isRecordingActive: recordingStatus === 'recording',
+    isTesting: isTestingDictation && recordingStatus === 'idle',
+    getRecordingTimeMs,
+  });
+
+  const flushPendingInterimRef = useRef(flushPendingInterim);
+  flushPendingInterimRef.current = flushPendingInterim;
 
   const {
     devices,
@@ -438,6 +480,8 @@ export default function App() {
     accumulatedMsRef.current = 0;
     activeStartTimestampRef.current = Date.now();
     setElapsedMs(0);
+    setIsTestingDictation(false);
+    resetCues();
 
     try {
       const recorder = new MediaRecorder(combinedStream, {
@@ -457,6 +501,7 @@ export default function App() {
           (activeStartTimestampRef.current > 0
             ? Date.now() - activeStartTimestampRef.current
             : 0);
+        const capturedCues = flushPendingInterimRef.current();
         const finalBlob = new Blob(recordedChunksRef.current, { type: mimeType });
         const clipUrl = URL.createObjectURL(finalBlob);
         const now = new Date();
@@ -478,6 +523,8 @@ export default function App() {
           height: canvas.height,
           sizeBytes: finalBlob.size,
           hasAudio,
+          subtitles: capturedCues,
+          subtitleStyle: { ...subtitleStyleRef.current },
         };
 
         setClips((prev) => [newClip, ...prev]);
@@ -496,7 +543,7 @@ export default function App() {
       setErrorBanner('No se pudo iniciar la grabación con el códec seleccionado.');
       setRecordingStatus('idle');
     }
-  }, [ensureAudioResumed, fps, mixedStream, resolutionPreset]);
+  }, [ensureAudioResumed, fps, mixedStream, resetCues, resolutionPreset]);
 
   const handleStartRecording = useCallback(() => {
     if (recordingStatus !== 'idle') return;
@@ -554,6 +601,7 @@ export default function App() {
     if (!recorder) return;
 
     if (recordingStatus === 'recording' && recorder.state === 'recording') {
+      flushPendingInterimRef.current();
       recorder.pause();
       accumulatedMsRef.current += Date.now() - activeStartTimestampRef.current;
       activeStartTimestampRef.current = 0;
@@ -569,6 +617,7 @@ export default function App() {
   const handleStopRecording = useCallback(() => {
     const recorder = mediaRecorderRef.current;
     if (!recorder) return;
+    flushPendingInterimRef.current();
     if (recorder.state === 'recording') {
       accumulatedMsRef.current += Date.now() - activeStartTimestampRef.current;
       activeStartTimestampRef.current = 0;
@@ -598,6 +647,22 @@ export default function App() {
     setClips((prev) => prev.map((c) => (c.id === id ? { ...c, name } : c)));
     setExportModalClip((prev) => (prev && prev.id === id ? { ...prev, name } : prev));
   }, []);
+
+  const handleUpdateClipSubtitles = useCallback(
+    (id: string, subtitles: SubtitleCue[], nextStyle: SubtitleStyle) => {
+      setClips((prev) =>
+        prev.map((c) =>
+          c.id === id ? { ...c, subtitles, subtitleStyle: nextStyle } : c
+        )
+      );
+      setExportModalClip((prev) =>
+        prev && prev.id === id
+          ? { ...prev, subtitles, subtitleStyle: nextStyle }
+          : prev
+      );
+    },
+    []
+  );
 
   const handleCanvasDimensionsChange = useCallback((w: number, h: number) => {
     setCanvasDims({ w, h });
@@ -642,6 +707,17 @@ export default function App() {
             }`}
           >
             Máscara de cámara
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('subtitles')}
+            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'subtitles'
+                ? 'border-rose-500 text-white'
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            Subtítulos
           </button>
           <button
             type="button"
@@ -732,6 +808,13 @@ export default function App() {
               setCameraConfig((p) => ({ ...p, enabled: !p.enabled }))
             }
             onCanvasDimensionsChange={handleCanvasDimensionsChange}
+            subtitleStyle={subtitleStyle}
+            liveSubtitleText={liveInterimText}
+            liveSubtitleStartMs={liveInterimStartMs}
+            showSubtitleSamplePreview={
+              activeTab === 'subtitles' || subtitleStyle.enabled
+            }
+            getRecordingTimeMs={getRecordingTimeMs}
           />
 
           {/* Bottom Recording Transport Bar */}
@@ -846,8 +929,28 @@ export default function App() {
               )}
             </div>
 
-            {/* Quick Mic & Camera Toggles */}
+            {/* Quick Mic, Camera & Subtitles Toggles */}
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setSubtitleStyle((p) => ({ ...p, enabled: !p.enabled }))
+                }
+                aria-label={
+                  subtitleStyle.enabled
+                    ? 'Desactivar subtítulos por voz'
+                    : 'Activar subtítulos por voz'
+                }
+                className={`px-3 py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                  subtitleStyle.enabled
+                    ? 'bg-emerald-600/15 border-emerald-500/35 text-emerald-300'
+                    : 'bg-[#0B0D11] border-white/10 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Subtitles className="w-3.5 h-3.5" />
+                <span>Subtítulos</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setMicEnabled((v) => !v)}
@@ -936,6 +1039,15 @@ export default function App() {
           onOpenExportModal={(clip) => setExportModalClip(clip)}
           onQuickDownloadClip={handleQuickDownload}
           onDeleteClip={handleDeleteClip}
+          subtitleStyle={subtitleStyle}
+          onSubtitleStyleChange={setSubtitleStyle}
+          speechSupported={speechSupported}
+          isSpeechListening={isSpeechListening}
+          isTestingDictation={isTestingDictation}
+          onToggleTestDictation={() => setIsTestingDictation((v) => !v)}
+          speechError={speechError}
+          liveCues={liveCues}
+          liveInterimText={liveInterimText}
         />
       </main>
 
@@ -944,6 +1056,7 @@ export default function App() {
         clip={exportModalClip}
         onClose={() => setExportModalClip(null)}
         onRenameClip={handleRenameClip}
+        onUpdateClipSubtitles={handleUpdateClipSubtitles}
       />
     </div>
   );

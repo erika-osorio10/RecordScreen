@@ -14,8 +14,11 @@ import type {
   CropAspectPreset,
   RecordingStatus,
   ResolutionPreset,
+  SubtitleCue,
+  SubtitleStyle,
 } from '../types/studio';
 import { getCameraBoxDimensions, traceMaskPath } from '../utils/canvasMasks';
+import { drawSubtitlesOnCanvas } from '../utils/subtitleRenderer';
 
 interface StageCanvasProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -35,6 +38,11 @@ interface StageCanvasProps {
   onRequestScreenShare: (mode: CaptureMode) => void;
   onToggleCamera: () => void;
   onCanvasDimensionsChange?: (width: number, height: number) => void;
+  subtitleStyle: SubtitleStyle;
+  liveSubtitleText: string;
+  liveSubtitleStartMs: number;
+  showSubtitleSamplePreview: boolean;
+  getRecordingTimeMs: () => number;
 }
 
 type DragHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w';
@@ -71,10 +79,16 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   onRequestScreenShare,
   onToggleCamera,
   onCanvasDimensionsChange,
+  subtitleStyle,
+  liveSubtitleText,
+  liveSubtitleStartMs,
+  showSubtitleSamplePreview,
+  getRecordingTimeMs,
 }) => {
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const subtitleOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [sourceSize, setSourceSize] = useState<{ w: number; h: number }>({
     w: 1920,
@@ -379,6 +393,80 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     };
   }, [drawFrame, recordingStatus, fps]);
 
+  // Non-destructive subtitle preview overlay (renders on separate canvas above recording canvas)
+  useEffect(() => {
+    let rafId = 0;
+    const sampleCueStart = Date.now();
+
+    const drawOverlay = () => {
+      const overlay = subtitleOverlayCanvasRef.current;
+      if (!overlay) return;
+      if (overlay.width !== canvasSize.w || overlay.height !== canvasSize.h) {
+        overlay.width = canvasSize.w;
+        overlay.height = canvasSize.h;
+      }
+      const ctx = overlay.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+      const hasLiveText = liveSubtitleText.trim().length > 0;
+      const shouldShowSample =
+        !hasLiveText && showSubtitleSamplePreview && recordingStatus === 'idle';
+
+      if (hasLiveText) {
+        const nowTime =
+          recordingStatus === 'recording' ? getRecordingTimeMs() : Date.now();
+        const liveCue: SubtitleCue = {
+          id: 'live-preview',
+          startMs: liveSubtitleStartMs,
+          endMs: Math.max(liveSubtitleStartMs + 2200, nowTime + 600),
+          text: liveSubtitleText,
+        };
+        drawSubtitlesOnCanvas(
+          ctx,
+          overlay.width,
+          overlay.height,
+          nowTime,
+          [liveCue],
+          subtitleStyle,
+          liveCue
+        );
+      } else if (shouldShowSample) {
+        const cycleMs = (Date.now() - sampleCueStart) % 2800;
+        const sampleCue: SubtitleCue = {
+          id: 'sample-preview',
+          startMs: 0,
+          endMs: 2800,
+          text: 'Vista previa de tus subtítulos con efectos en vivo',
+        };
+        drawSubtitlesOnCanvas(
+          ctx,
+          overlay.width,
+          overlay.height,
+          cycleMs,
+          [sampleCue],
+          subtitleStyle,
+          sampleCue
+        );
+      }
+
+      if (hasLiveText || shouldShowSample) {
+        rafId = requestAnimationFrame(drawOverlay);
+      }
+    };
+
+    drawOverlay();
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    canvasSize,
+    subtitleStyle,
+    liveSubtitleText,
+    liveSubtitleStartMs,
+    showSubtitleSamplePreview,
+    recordingStatus,
+    getRecordingTimeMs,
+  ]);
+
   // --- Camera Drag & Resize Interaction ---
   const handleCameraPointerDown = (e: React.PointerEvent, handle: DragHandle) => {
     e.stopPropagation();
@@ -599,6 +687,12 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         <canvas
           ref={canvasRef}
           className="w-full h-full block object-contain"
+        />
+
+        {/* Non-destructive WYSIWYG Subtitle Preview Overlay */}
+        <canvas
+          ref={subtitleOverlayCanvasRef}
+          className="absolute inset-0 w-full h-full block pointer-events-none"
         />
 
         {/* Empty State Prompt when no screen share is active */}

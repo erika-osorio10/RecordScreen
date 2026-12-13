@@ -55,6 +55,79 @@ export interface CropArea {
   height: number;
 }
 
+export type SubtitlePositionPreset = 'bottom' | 'middle' | 'top' | 'custom';
+export type SubtitleAlign = 'left' | 'center' | 'right';
+export type SubtitleFillMode = 'solid' | 'gradient';
+export type Subtitle3DEffect =
+  | 'none'
+  | 'extrude'
+  | 'long-shadow'
+  | 'neon-glow'
+  | 'anaglyph';
+export type SubtitleBackgroundMode = 'none' | 'box' | 'pill' | 'karaoke-word';
+export type SubtitleAnimation =
+  | 'none'
+  | 'fade'
+  | 'pop'
+  | 'slide-up'
+  | 'slide-down'
+  | 'typewriter'
+  | 'bounce'
+  | 'word-pop';
+
+export interface SubtitleCue {
+  id: string;
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface SubtitleStyle {
+  enabled: boolean;
+  language: string;
+  maxWordsPerCue: number;
+  positionPreset: SubtitlePositionPreset;
+  /** Normalized 0..1 horizontal anchor */
+  x: number;
+  /** Normalized 0..1 vertical anchor */
+  y: number;
+  /** Normalized max text width 0.35..0.95 */
+  maxWidthRatio: number;
+  align: SubtitleAlign;
+  fontFamily: string;
+  /** Font size in px at 1080p reference height */
+  fontSize: number;
+  fontWeight: 400 | 600 | 700 | 800;
+  italic: boolean;
+  uppercase: boolean;
+  letterSpacing: number;
+  lineHeight: number;
+  fillMode: SubtitleFillMode;
+  textColor: string;
+  gradientFrom: string;
+  gradientTo: string;
+  gradientAngle: number;
+  outlineEnabled: boolean;
+  outlineColor: string;
+  outlineWidth: number;
+  shadowEnabled: boolean;
+  shadowColor: string;
+  shadowBlur: number;
+  shadowOffsetX: number;
+  shadowOffsetY: number;
+  effect3D: Subtitle3DEffect;
+  effect3DDepth: number;
+  effect3DColor: string;
+  backgroundMode: SubtitleBackgroundMode;
+  backgroundColor: string;
+  backgroundOpacity: number;
+  backgroundPadding: number;
+  backgroundRadius: number;
+  highlightColor: string;
+  animation: SubtitleAnimation;
+  animationDurationMs: number;
+}
+
 export interface RecordingClip {
   id: string;
   name: string;
@@ -67,6 +140,8 @@ export interface RecordingClip {
   height: number;
   sizeBytes: number;
   hasAudio: boolean;
+  subtitles: SubtitleCue[];
+  subtitleStyle: SubtitleStyle;
 }
 
 export interface DeviceOption {

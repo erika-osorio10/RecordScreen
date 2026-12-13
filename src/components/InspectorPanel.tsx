@@ -11,6 +11,7 @@ import {
   Play,
   RefreshCw,
   Sliders,
+  Subtitles,
   Trash2,
   Video,
   VideoOff,
@@ -26,11 +27,15 @@ import type {
   RecordingClip,
   RecordingStatus,
   ResolutionPreset,
+  SubtitleCue,
+  SubtitleStyle,
 } from '../types/studio';
 import { buildMaskSvgPath } from '../utils/canvasMasks';
+import { SUBTITLE_LANGUAGES } from '../utils/subtitleRenderer';
 import { formatBytes, formatDuration } from '../utils/videoExporter';
+import { SubtitleSettingsForm } from './SubtitleSettingsForm';
 
-export type InspectorTab = 'sources' | 'mask' | 'clips';
+export type InspectorTab = 'sources' | 'mask' | 'subtitles' | 'clips';
 
 interface InspectorPanelProps {
   activeTab: InspectorTab;
@@ -74,6 +79,15 @@ interface InspectorPanelProps {
   onOpenExportModal: (clip: RecordingClip) => void;
   onQuickDownloadClip: (clip: RecordingClip) => void;
   onDeleteClip: (id: string) => void;
+  subtitleStyle: SubtitleStyle;
+  onSubtitleStyleChange: React.Dispatch<React.SetStateAction<SubtitleStyle>>;
+  speechSupported: boolean;
+  isSpeechListening: boolean;
+  isTestingDictation: boolean;
+  onToggleTestDictation: () => void;
+  speechError: string | null;
+  liveCues: SubtitleCue[];
+  liveInterimText: string;
 }
 
 const MASK_OPTIONS: { id: MaskShape; label: string }[] = [
@@ -131,6 +145,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onOpenExportModal,
   onQuickDownloadClip,
   onDeleteClip,
+  subtitleStyle,
+  onSubtitleStyleChange,
+  speechSupported,
+  isSpeechListening,
+  isTestingDictation,
+  onToggleTestDictation,
+  speechError,
+  liveCues,
+  liveInterimText,
 }) => {
   const isBusyRecording = recordingStatus !== 'idle';
 
@@ -163,47 +186,59 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     cameraConfig.maskShape !== 'circle' && cameraConfig.maskShape !== 'rounded-rect';
 
   return (
-    <aside className="w-full lg:w-[376px] shrink-0 bg-[#131720] border border-white/[0.08] rounded-xl flex flex-col overflow-hidden">
+    <aside className="w-full lg:w-[404px] shrink-0 bg-[#131720] border border-white/[0.08] rounded-xl flex flex-col overflow-hidden">
       {/* Segmented Inspector Tabs */}
       <div className="p-2 border-b border-white/[0.08] bg-[#10141C]">
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#0B0D11]">
+        <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#0B0D11]">
           <button
             type="button"
             onClick={() => onTabChange('sources')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
               activeTab === 'sources'
                 ? 'bg-[#1D2330] text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Monitor className="w-3.5 h-3.5" />
-            Fuentes
+            <Monitor className="w-3.5 h-3.5 shrink-0" />
+            <span>Fuentes</span>
           </button>
           <button
             type="button"
             onClick={() => onTabChange('mask')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
               activeTab === 'mask'
                 ? 'bg-[#1D2330] text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Sliders className="w-3.5 h-3.5" />
-            Máscara
+            <Sliders className="w-3.5 h-3.5 shrink-0" />
+            <span>Máscara</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onTabChange('subtitles')}
+            className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+              activeTab === 'subtitles'
+                ? 'bg-[#1D2330] text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Subtitles className="w-3.5 h-3.5 shrink-0" />
+            <span>Subtítulos</span>
           </button>
           <button
             type="button"
             onClick={() => onTabChange('clips')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
               activeTab === 'clips'
                 ? 'bg-[#1D2330] text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Film className="w-3.5 h-3.5" />
+            <Film className="w-3.5 h-3.5 shrink-0" />
             <span>Clips</span>
             {clips.length > 0 && (
-              <span className="font-mono-tabular text-[11px] text-rose-400">
+              <span className="font-mono-tabular text-[10px] text-rose-400">
                 ({clips.length})
               </span>
             )}
@@ -930,6 +965,142 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </>
         )}
 
+        {activeTab === 'subtitles' && (
+          <div className="space-y-5">
+            {/* Voice Dictation Activation */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-white">
+                    Dictado por voz en vivo
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Transcripción directa del navegador sin claves ni APIs externas.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSubtitleStyleChange((p) => ({ ...p, enabled: !p.enabled }))
+                  }
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    subtitleStyle.enabled
+                      ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/35'
+                      : 'bg-white/[0.07] text-slate-300 border border-white/10 hover:bg-white/[0.12]'
+                  }`}
+                >
+                  <Subtitles className="w-3.5 h-3.5" />
+                  {subtitleStyle.enabled ? 'Activo' : 'Activar'}
+                </button>
+              </div>
+
+              {!speechSupported && (
+                <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/35 text-xs text-amber-200 leading-relaxed">
+                  Tu navegador actual no soporta el dictado de voz nativo (Web Speech API). Usa Google Chrome o Chromium para transcribir automáticamente, o añade y edita subtítulos manualmente al exportar.
+                </div>
+              )}
+
+              {speechError && (
+                <div className="p-2.5 rounded-lg bg-rose-950/45 border border-rose-500/35 text-xs text-rose-200 leading-relaxed">
+                  {speechError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="space-y-1">
+                  <span className="block text-xs text-slate-400">Idioma de voz</span>
+                  <select
+                    value={subtitleStyle.language}
+                    onChange={(e) =>
+                      onSubtitleStyleChange((p) => ({
+                        ...p,
+                        language: e.target.value,
+                      }))
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0D11] border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-rose-500"
+                  >
+                    {SUBTITLE_LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code}>
+                        {lang.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="block text-xs text-slate-400">
+                    Palabras por bloque
+                  </span>
+                  <select
+                    value={subtitleStyle.maxWordsPerCue}
+                    onChange={(e) =>
+                      onSubtitleStyleChange((p) => ({
+                        ...p,
+                        maxWordsPerCue: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0D11] border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-rose-500"
+                  >
+                    <option value={5}>5 palabras (corto)</option>
+                    <option value={8}>8 palabras (estándar)</option>
+                    <option value={11}>11 palabras (medio)</option>
+                    <option value={15}>15 palabras (largo)</option>
+                  </select>
+                </label>
+              </div>
+
+              {speechSupported && recordingStatus === 'idle' && (
+                <button
+                  type="button"
+                  onClick={onToggleTestDictation}
+                  className={`w-full px-3 py-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    isTestingDictation
+                      ? 'bg-rose-600/20 border-rose-500 text-rose-200'
+                      : 'bg-[#0B0D11] border-white/10 text-slate-300 hover:text-white hover:border-white/20'
+                  }`}
+                >
+                  <Mic className="w-3.5 h-3.5" />
+                  {isTestingDictation
+                    ? 'Detener prueba de dictado'
+                    : 'Probar dictado en el lienzo'}
+                </button>
+              )}
+
+              {/* Live Transcript Readout */}
+              {(isSpeechListening || liveCues.length > 0 || liveInterimText) && (
+                <div className="p-2.5 rounded-lg bg-[#0B0D11] border border-white/[0.08] space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>
+                      {isSpeechListening
+                        ? 'Escuchando dictado…'
+                        : 'Transcripción capturada'}
+                    </span>
+                    <span className="font-mono-tabular">
+                      {liveCues.length} {liveCues.length === 1 ? 'frase' : 'frases'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-200 leading-relaxed line-clamp-3">
+                    {liveInterimText ||
+                      liveCues[liveCues.length - 1]?.text ||
+                      'Habla frente al micrófono para ver tus subtítulos…'}
+                  </p>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Los subtítulos se guardan como pista editable aparte y se incrustan recién al exportar el video.
+              </p>
+            </section>
+
+            <hr className="border-white/[0.07]" />
+
+            <SubtitleSettingsForm
+              style={subtitleStyle}
+              onChange={onSubtitleStyleChange}
+            />
+          </div>
+        )}
+
         {activeTab === 'clips' && (
           <section className="space-y-3">
             <div className="flex items-center justify-between">
@@ -948,7 +1119,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   Aún no hay grabaciones
                 </p>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  Pulsa «Grabar» debajo del lienzo. Cuando detengas la captura, el video aparecerá aquí listo para previsualizar y exportar a MP4, WebM, MOV, MKV, AVI o GIF.
+                  Pulsa «Iniciar grabación» debajo del lienzo. Cuando detengas la captura, el video aparecerá aquí listo para editar subtítulos y exportar.
                 </p>
               </div>
             ) : (
@@ -971,6 +1142,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{formatBytes(clip.sizeBytes)}</span>
+                          {clip.subtitles.length > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-slate-300">
+                                {clip.subtitles.length} subt.
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                       <button
